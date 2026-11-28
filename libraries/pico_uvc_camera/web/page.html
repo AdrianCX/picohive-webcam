@@ -5,13 +5,51 @@
         <option value="320x240">320x240</option>
         <option value="640x480">640x480</option>
     </select>
+    <label for="cameraCodec" data-t="cam.codec">Video:</label>
+    <select id="cameraCodec" onchange="cameraCodecChosen()">
+        <option value="auto" data-t="cam.codecAuto">auto</option>
+        <option value="h264">H.264</option>
+        <option value="mjpeg">MJPEG</option>
+    </select>
+    <span class="camera-tuning">
+        <label for="cameraFps" data-t="cam.fps">fps:</label>
+        <select id="cameraFps" onchange="cameraTuningChosen()">
+            <option value="0" data-t="cam.camera">camera</option>
+            <option value="30">30</option><option value="25">25</option><option value="20">20</option>
+            <option value="15">15</option><option value="10">10</option><option value="5">5</option>
+        </select>
+        <label for="cameraKbps" data-t="cam.kbps">H.264 bitrate:</label>
+        <select id="cameraKbps" onchange="cameraTuningChosen()">
+            <option value="0" data-t="cam.camera">camera</option>
+            <option value="250">250 kbit/s</option><option value="500">500 kbit/s</option><option value="1000">1 Mbit/s</option>
+            <option value="1500">1.5 Mbit/s</option><option value="2000">2 Mbit/s</option><option value="3000">3 Mbit/s</option>
+            <option value="4000">4 Mbit/s</option><option value="6000">6 Mbit/s</option>
+        </select>
+        <label for="cameraRc" data-t="cam.rc">rate control:</label>
+        <select id="cameraRc" onchange="cameraTuningChosen()">
+            <option value="" data-t="cam.camera">camera</option>
+            <option value="vbr" data-t="cam.rcVbr">variable (VBR)</option>
+            <option value="cbr" data-t="cam.rcCbr">constant (CBR)</option>
+            <option value="cqp" data-t="cam.rcCqp">constant quality</option>
+        </select>
+        <label for="cameraKey" data-t="cam.key">key frame every:</label>
+        <select id="cameraKey" onchange="cameraTuningChosen()">
+            <option value="0" data-t="cam.camera">camera</option>
+            <option value="1">1 s</option><option value="2">2 s</option><option value="5">5 s</option><option value="10">10 s</option>
+        </select>
+    </span>
     <input type="button" data-t="cam.snap" value="Snap" onclick="cameraSnap()">
     <input type="button" id="cameraLive" data-t="cam.live" value="Live" onclick="cameraLiveToggle()">
     <input type="button" data-t="cam.status" value="Status" onclick="cameraStatus()">
     <input type="button" data-t="cam.rotLeft" value="Rotate left" onclick="cameraRotate(-90)">
     <input type="button" data-t="cam.rotRight" value="Rotate right" onclick="cameraRotate(90)">
-    <div class="camera-frame">
-        <img id="cameraImage" alt="">
+    <!-- cameraStage: other features can put a panel beside the picture (a drive pad, say) -->
+    <div class="camera-stage" id="cameraStage">
+        <div class="camera-frame">
+            <img id="cameraImage" alt="">
+            <canvas id="cameraCanvas" hidden></canvas>
+            <video id="cameraVideo" muted playsinline hidden></video>
+        </div>
     </div>
     <p id="cameraInfo" class="camera-info"></p>
 </div>

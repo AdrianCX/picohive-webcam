@@ -63,6 +63,13 @@ public:
     // Full speed: 1 ms frames, at most 1023 bytes per packet, as on the Pico.
     virtual bool full_speed() const = 0;
 
+    // A cap on bytes per (micro)frame the platform asks for, 0: none (on
+    // linux UVC_MAX_PACKET, to keep a high speed camera near full speed rates).
+    virtual uint16_t packet_cap() const { return 0; }
+
+    // control() works while iso transfers run (false on the Pico: both share EPX).
+    virtual bool control_while_streaming() const { return true; }
+
     // The configuration descriptor fetched when the device appeared.
     virtual std::span<const uint8_t> config_descriptor() const = 0;
 

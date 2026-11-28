@@ -3,9 +3,9 @@ tab.camera:
   clean: Camera
   xeno: Eye
 cam.hint:
-  cartoon: Say cheese! One picture from the webcam plugged into the gadget.
-  clean: One picture from the USB webcam on the board.
-  xeno: It opens its eye once, then closes it again.
+  cartoon: Say cheese! A picture, or live video, from the webcam plugged into the gadget.
+  clean: A picture, or live video, from the USB webcam on the board.
+  xeno: It opens its eye once, or keeps it open.
 cam.snap:
   cartoon: Cheese!
   clean: Take picture
@@ -50,3 +50,71 @@ cam.rotRight:
   cartoon: Tilt right
   clean: Rotate right
   xeno: Turn the eye sunwise
+cam.codec:
+  cartoon: "Movie as:"
+  clean: "Video:"
+  xeno: "Stare in:"
+cam.codecAuto:
+  cartoon: whatever works best
+  clean: auto
+  xeno: as the eye prefers
+cam.noDecoder:
+  cartoon: this browser can't play H.264 here (it needs https), showing pictures instead
+  clean: H.264 needs WebCodecs (an https page or a newer browser), using MJPEG
+  xeno: this window cannot read the eye's dense script, falling back to glimpses
+cam.decodeFailed:
+  cartoon: "the movie got scrambled, starting it again:"
+  clean: "H.264 decoding failed, restarting:"
+  xeno: "the eye's script turned to noise, opening it again:"
+lbl.video:
+  cartoon: Movie
+  clean: Video
+  xeno: Stare
+cam.delay:
+  cartoon: "late by"
+  clean: delay
+  xeno: "the eye lags"
+cam.delayBoard:
+  cartoon: gadget
+  clean: board
+  xeno: eye
+cam.delayLink:
+  cartoon: wifi
+  clean: link
+  xeno: aether
+cam.delayShow:
+  cartoon: screen
+  clean: show
+  xeno: mind
+cam.fps:
+  cartoon: "Speed:"
+  clean: "fps:"
+  xeno: "Blink rate:"
+cam.kbps:
+  cartoon: "Movie size:"
+  clean: "H.264 bitrate:"
+  xeno: "Script density:"
+cam.rc:
+  cartoon: "Keep it:"
+  clean: "Rate control:"
+  xeno: "Flow:"
+cam.camera:
+  cartoon: as the camera likes
+  clean: camera
+  xeno: as the eye wills
+cam.rcVbr:
+  cartoon: flexible
+  clean: variable (VBR)
+  xeno: ebbing
+cam.rcCbr:
+  cartoon: steady
+  clean: constant (CBR)
+  xeno: unbroken
+cam.rcCqp:
+  cartoon: same quality
+  clean: constant quality
+  xeno: even clarity
+cam.key:
+  cartoon: "Fresh picture every:"
+  clean: "Key frame every:"
+  xeno: "Renew the gaze every:"

@@ -45,3 +45,7 @@ bool uvc_probe_unpack(const uint8_t *in, uint32_t len, UvcProbe& probe);
 
 // SET_CUR / GET_CUR on VS_PROBE_CONTROL (commit = false) or VS_COMMIT_CONTROL.
 UsbSetup uvc_probe_setup(bool set, bool commit, uint8_t streaming_interface, uint16_t len);
+
+// GET_DEF on VS_PROBE_CONTROL: the camera's own defaults (key / P frame rate,
+// compression quality and window), to start a probe from as uvcvideo does.
+UsbSetup uvc_probe_default_setup(uint8_t streaming_interface, uint16_t len);

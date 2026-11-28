@@ -43,6 +43,7 @@ public:
     void poll(uint64_t now_us) override;
     bool device_present() const override { return m_handle != nullptr; }
     bool full_speed() const override { return m_full_speed; }
+    uint16_t packet_cap() const override;
     std::span<const uint8_t> config_descriptor() const override { return m_descriptor; }
     bool claim(uint8_t control_interface, uint8_t streaming_interface) override;
     bool control(const UsbSetup& setup, uint8_t *data) override;

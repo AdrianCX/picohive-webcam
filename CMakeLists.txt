@@ -22,6 +22,7 @@ set(APP_SOURCES
 set(APP_LIBRARIES
   pico_common
   pico_uvc_camera
+  pico_motors
   # pico_telegram
   # pico_calendar_commands
   )
@@ -36,6 +37,9 @@ pico_os_set_stack_size(picohive_webcam 16384)
 target_compile_definitions(picohive_webcam PRIVATE
   PICO_STDIO_STACK_BUFFER_SIZE=1024
   PICO_MALLOC_PANIC=1
+  CONFIG_MAX_JSON=4096
+  WS_COMMAND_SLOTS=2
+  TCP_SND_BUF=23360
   )
 
 target_include_directories(picohive_webcam PRIVATE
@@ -50,6 +54,7 @@ pico_commands_add(picohive_webcam
   ${PICO_BUILTIN_COMMANDS}
   ${PICO_SIMPLE_CONFIG_COMMANDS}
   ${PICO_UVC_CAMERA_COMMANDS}
+  ${PICO_MOTORS_COMMANDS}
   # ${PICO_TELEGRAM_COMMANDS}
   # ${PICO_CALENDAR_COMMANDS}
   )

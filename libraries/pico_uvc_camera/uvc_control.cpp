@@ -87,6 +87,13 @@ bool uvc_probe_unpack(const uint8_t *in, uint32_t len, UvcProbe& p)
     return true;
 }
 
+UsbSetup uvc_probe_default_setup(uint8_t streaming_interface, uint16_t len)
+{
+    UsbSetup s = uvc_probe_setup(false, false, streaming_interface, len);
+    s.bRequest = 0x87;          // GET_DEF
+    return s;
+}
+
 UsbSetup uvc_probe_setup(bool set, bool commit, uint8_t streaming_interface, uint16_t len)
 {
     constexpr uint8_t SET_CUR = 0x01;

@@ -77,6 +77,19 @@ namespace
 
     inline uint8_t *epx_data() { return (uint8_t *)usbh_dpram + EPX_DATA_OFFSET; }
 
+    // USB DPRAM is device memory: an unaligned halfword or word access to it
+    // faults, and memcpy makes those when source and destination are both
+    // misaligned (a control buffer at an odd address did). Bytes, always.
+    inline void dpram_write(volatile uint8_t *to, const uint8_t *from, uint32_t len)
+    {
+        for (uint32_t i = 0; i < len; ++i) to[i] = from[i];
+    }
+
+    inline void dpram_read(uint8_t *to, const volatile uint8_t *from, uint32_t len)
+    {
+        for (uint32_t i = 0; i < len; ++i) to[i] = from[i];
+    }
+
     inline uint32_t ring_used() { return s.ring_tail - s.ring_head; }
 
     void __not_in_flash_func(ring_put)(const uint8_t *data, uint32_t len)
@@ -286,6 +299,7 @@ namespace
         bool full_speed() const override { return m_speed == 2; }
         std::span<const uint8_t> config_descriptor() const override { return std::span<const uint8_t>(m_config, m_config_len); }
         bool claim(uint8_t, uint8_t) override { return m_bus == Bus::Ready; }
+        bool control_while_streaming() const override { return false; }
         bool control(const UsbSetup& setup, uint8_t *data) override;
         bool set_alt(uint8_t interface, uint8_t alt) override;
         UsbOp op_state(uint32_t *len) const override;
@@ -704,7 +718,7 @@ void UvcTransportRp2350::ctl_data_packet()
     uint32_t buf = m_chunk | USB_BUF_CTRL_AVAIL | USB_BUF_CTRL_LAST | (m_pid1 ? USB_BUF_CTRL_DATA1_PID : USB_BUF_CTRL_DATA0_PID);
     if (!in)
     {
-        memcpy(epx_data(), m_data + m_done, m_chunk);
+        dpram_write(epx_data(), m_data + m_done, m_chunk);
         buf |= USB_BUF_CTRL_FULL;
     }
 
@@ -788,7 +802,7 @@ void UvcTransportRp2350::ctl_step()
                 uint16_t got = in ? s.buf_len : m_chunk;
                 if (in)
                 {
-                    memcpy(m_data + m_done, epx_data(), got);
+                    dpram_read(m_data + m_done, epx_data(), got);
                 }
                 m_done += got;
                 m_pid1 = !m_pid1;

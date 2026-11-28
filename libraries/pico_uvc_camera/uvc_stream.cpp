@@ -18,46 +18,204 @@ namespace
     constexpr uint8_t HEADER_ERR = 0x40;
 }
 
-void UvcFrameAssembler::set_buffer(uint8_t *buffer, uint32_t capacity)
+void UvcFrameQueue::set_buffer(uint8_t *buffer, uint32_t capacity)
 {
     m_buffer = buffer;
-    m_capacity = capacity;
-    reset();
+    m_capacity = (buffer != nullptr) ? capacity : 0;
+    clear();
 }
 
-void UvcFrameAssembler::replace_buffer(uint8_t *buffer, uint32_t capacity)
+void UvcFrameQueue::clear()
 {
-    m_buffer = buffer;
-    m_capacity = capacity;
-    m_copying = false;
-    m_done = false;
-    m_size = 0;
+    m_head = 0;
+    m_count = 0;
+    m_writing = false;
+    m_write_at = 0;
+    m_write_len = 0;
 }
 
-void UvcFrameAssembler::arm()
+// Where the free room starting at from ends: the nearest queued frame at or
+// after it (those are the oldest ones, wrapped around), else the buffer's end.
+uint32_t UvcFrameQueue::room_end(uint32_t from) const
 {
-    if (!m_done)
+    uint32_t end = m_capacity;
+    for (uint32_t i = 0; i < m_count; ++i)
     {
-        m_armed = true;
+        const Entry& e = entry(i);
+        if ((e.offset >= from) && (e.offset < end))
+        {
+            end = e.offset;
+        }
+    }
+    return end;
+}
+
+bool UvcFrameQueue::begin()
+{
+    if ((m_buffer == nullptr) || (m_count >= UVC_FRAME_QUEUE_LENGTH))
+    {
+        m_writing = false;
+        return false;
+    }
+
+    if (m_count == 0)
+    {
+        m_write_at = 0;
+    }
+    else
+    {
+        const Entry& newest = entry(m_count - 1);
+        m_write_at = newest.offset + newest.size;
+    }
+
+    m_write_len = 0;
+    m_writing = true;
+    return true;
+}
+
+bool UvcFrameQueue::append(const uint8_t *data, uint32_t len)
+{
+    if (!m_writing)
+    {
+        return false;
+    }
+
+    uint32_t end = room_end(m_write_at);
+    if (m_write_at + m_write_len + len <= end)
+    {
+        memcpy(m_buffer + m_write_at + m_write_len, data, len);
+        m_write_len += len;
+        return true;
+    }
+
+    // Nothing after the frame but the buffer's end: move it to the start, if
+    // it fits before the oldest frame there.
+    if ((end == m_capacity) && (m_write_at > 0) && (m_write_len + len <= room_end(0)))
+    {
+        memmove(m_buffer, m_buffer + m_write_at, m_write_len);
+        m_write_at = 0;
+        memcpy(m_buffer + m_write_len, data, len);
+        m_write_len += len;
+        return true;
+    }
+
+    return false;
+}
+
+void UvcFrameQueue::commit(uint32_t seq, uint32_t time_ms, bool key)
+{
+    if (!m_writing || (m_count >= UVC_FRAME_QUEUE_LENGTH))
+    {
+        abandon();
+        return;
+    }
+
+    Entry& e = m_entries[(m_head + m_count) % UVC_FRAME_QUEUE_LENGTH];
+    e.offset = m_write_at;
+    e.size = m_write_len;
+    e.seq = seq;
+    e.time_ms = time_ms;
+    e.key = key;
+    ++m_count;
+
+    m_writing = false;
+    m_write_len = 0;
+}
+
+void UvcFrameQueue::fill(const Entry& e, UvcQueuedFrame& out) const
+{
+    out.data = m_buffer + e.offset;
+    out.size = e.size;
+    out.seq = e.seq;
+    out.time_ms = e.time_ms;
+    out.key = e.key;
+}
+
+bool UvcFrameQueue::front(UvcQueuedFrame& out) const
+{
+    if (m_count == 0)
+    {
+        return false;
+    }
+    fill(entry(0), out);
+    return true;
+}
+
+bool UvcFrameQueue::back(UvcQueuedFrame& out) const
+{
+    if (m_count == 0)
+    {
+        return false;
+    }
+    fill(entry(m_count - 1), out);
+    return true;
+}
+
+bool UvcFrameQueue::at(uint32_t i, UvcQueuedFrame& out) const
+{
+    if (i >= m_count)
+    {
+        return false;
+    }
+    fill(entry(i), out);
+    return true;
+}
+
+void UvcFrameQueue::pop()
+{
+    if (m_count > 0)
+    {
+        m_head = (m_head + 1) % UVC_FRAME_QUEUE_LENGTH;
+        --m_count;
     }
 }
 
-void UvcFrameAssembler::disarm()
+uint32_t UvcFrameQueue::used() const
 {
-    m_armed = false;
+    uint32_t bytes = 0;
+    for (uint32_t i = 0; i < m_count; ++i)
+    {
+        bytes += entry(i).size;
+    }
+    return bytes;
+}
+
+void UvcFrameAssembler::set_queue(UvcFrameQueue *queue)
+{
+    if (m_copying && (m_queue != nullptr))
+    {
+        m_queue->abandon();
+        if (m_codec == UvcCodec::H264)
+        {
+            m_need_key = true;
+        }
+    }
     m_copying = false;
+    m_queue = queue;
+}
+
+void UvcFrameAssembler::set_take(Take take)
+{
+    if ((take == Take::None) && m_copying)
+    {
+        m_queue->abandon();
+        m_copying = false;
+    }
+    m_take = take;
 }
 
 void UvcFrameAssembler::reset()
 {
-    m_armed = false;
-    m_done = false;
+    if (m_copying && (m_queue != nullptr))
+    {
+        m_queue->abandon();
+    }
     m_copying = false;
     m_damaged = false;
     m_overflow = false;
     m_at_start = false;
+    m_need_key = true;
     m_fid = -1;
-    m_size = 0;
     m_frame_bytes = 0;
 }
 
@@ -106,12 +264,23 @@ void UvcFrameAssembler::on_iso_packet(const uint8_t *data, uint32_t len, bool ok
     {
         m_at_start = false;
 
-        if (m_armed && !m_done && (m_buffer != nullptr))
+        if ((m_take != Take::None) && (m_queue != nullptr))
         {
-            m_copying = true;
-            m_damaged = false;
-            m_overflow = false;
-            m_size = 0;
+            if (m_queue->begin())
+            {
+                m_copying = true;
+                m_damaged = false;
+                m_overflow = false;
+            }
+            else
+            {
+                // No room left in the queue: the reader is behind, this frame is lost.
+                ++m_stats.dropped_overflow;
+                if (m_codec == UvcCodec::H264)
+                {
+                    m_need_key = true;
+                }
+            }
         }
     }
 
@@ -124,17 +293,9 @@ void UvcFrameAssembler::on_iso_packet(const uint8_t *data, uint32_t len, bool ok
             m_damaged = true;
         }
 
-        if (payload_len > 0)
+        if ((payload_len > 0) && !m_overflow && !m_queue->append(payload, payload_len))
         {
-            if (m_size + payload_len > m_capacity)
-            {
-                m_overflow = true;
-            }
-            else if (!m_overflow)
-            {
-                memcpy(m_buffer + m_size, payload, payload_len);
-                m_size += payload_len;
-            }
+            m_overflow = true;
         }
     }
 
@@ -164,50 +325,117 @@ void UvcFrameAssembler::end_of_frame()
     m_frame_bytes = 0;
 }
 
+void UvcFrameAssembler::drop()
+{
+    m_queue->abandon();
+    if (m_codec == UvcCodec::H264)
+    {
+        m_need_key = true;
+    }
+}
+
+bool UvcFrameAssembler::valid_jpeg()
+{
+    uint32_t size = m_queue->written_size();
+    const uint8_t *b = m_queue->written();
+
+    uint32_t trimmed = 0;
+    while ((size > 4) && (b[size - 1] == 0) && (trimmed < 64))
+    {
+        --size;
+        ++trimmed;
+    }
+    m_queue->shrink(size);
+
+    return (size >= 4) && (b[0] == 0xff) && (b[1] == 0xd8) && (b[size - 2] == 0xff) && (b[size - 1] == 0xd9);
+}
+
+// Annex B: starts with a start code; a key frame has an IDR slice or an SPS
+// among its first units (cameras put SPS, PPS then the IDR slices up front).
+bool UvcFrameAssembler::valid_h264(bool& key)
+{
+    uint32_t size = m_queue->written_size();
+    const uint8_t *b = m_queue->written();
+    key = false;
+
+    if ((size < 5) || (b[0] != 0) || (b[1] != 0) || !((b[2] == 1) || ((b[2] == 0) && (b[3] == 1))))
+    {
+        return false;
+    }
+
+    constexpr uint32_t SCAN_BYTES = 512;
+    uint32_t scan = (size < SCAN_BYTES) ? size : SCAN_BYTES;
+    for (uint32_t i = 0; i + 3 < scan; ++i)
+    {
+        if ((b[i] == 0) && (b[i + 1] == 0) && (b[i + 2] == 1))
+        {
+            uint8_t type = b[i + 3] & 0x1f;
+            if ((type == 5) || (type == 7))
+            {
+                key = true;
+                break;
+            }
+            i += 2;
+        }
+    }
+    return true;
+}
+
 void UvcFrameAssembler::finish()
 {
     m_copying = false;
 
-    if (m_size > m_stats.largest_frame)
+    uint32_t size = m_queue->written_size();
+    if (size > m_stats.largest_frame)
     {
-        m_stats.largest_frame = m_size;
+        m_stats.largest_frame = size;
     }
 
     if (m_overflow)
     {
         ++m_stats.dropped_overflow;
-        m_size = 0;
+        drop();
         return;
     }
 
     if (m_damaged)
     {
         ++m_stats.dropped_error;
-        m_size = 0;
+        drop();
         return;
     }
 
-    uint32_t trimmed = 0;
-    while ((m_size > 4) && (m_buffer[m_size - 1] == 0) && (trimmed < 64))
-    {
-        --m_size;
-        ++trimmed;
-    }
-
-    bool valid = (m_size >= 4) &&
-                 (m_buffer[0] == 0xff) && (m_buffer[1] == 0xd8) &&
-                 (m_buffer[m_size - 2] == 0xff) && (m_buffer[m_size - 1] == 0xd9);
-
+    bool key = true;
+    bool valid = (m_codec == UvcCodec::Mjpeg) ? valid_jpeg() : valid_h264(key);
     if (!valid)
     {
         ++m_stats.dropped_invalid;
-        m_size = 0;
+        drop();
         return;
     }
 
+    if (m_codec == UvcCodec::H264)
+    {
+        if (key)
+        {
+            ++m_stats.key_frames;
+            m_need_key = false;
+        }
+        else if (m_need_key)
+        {
+            ++m_stats.dropped_wait_key;
+            m_queue->abandon();
+            return;
+        }
+    }
+
+    m_queue->commit(m_stats.frames_seen, m_now_ms, key);
     ++m_stats.frames_taken;
-    m_done = true;
-    m_armed = false;
+
+    if (m_take == Take::One)
+    {
+        m_take = Take::None;
+    }
 }
 
 uint32_t uvc_jpeg_dht_insert_offset(const uint8_t *jpeg, uint32_t len)

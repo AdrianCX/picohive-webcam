@@ -33,6 +33,7 @@ SOFTWARE.
 #include "app_config.h"
 #include "command_request_handler.h"
 #include "general_config.h"
+#include "motor_manager.h"
 #include "uvc_camera.h"
 
 #include "rc/index.html.gz.hex.h"
@@ -77,10 +78,12 @@ bool on_wifi_ready()
 void on_update(uint64_t now_us)
 {
     UvcCamera::get().update(now_us);
+    MotorManager::get().update(now_us);
 }
 
 void on_config_update(const JsonView& config)
 {
+    MotorManager::get().load_config(config);
 }
 
 void get_app_info(AppConfig *config)

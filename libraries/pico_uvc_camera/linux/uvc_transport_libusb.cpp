@@ -101,6 +101,14 @@ void uvc_transport_debug(std::string_view, char *out, uint32_t len)
              t.device_present() ? "present" : "absent", t.full_speed() ? "full" : "high", t.iso_running() ? "on" : "off");
 }
 
+// UVC_MAX_PACKET=<bytes>: the largest alternate setting to take, e.g. 192 to keep
+// a high speed camera near the Pico's full speed rate (800 bytes a ms).
+uint16_t UvcTransportLibusb::packet_cap() const
+{
+    const char *value = getenv("UVC_MAX_PACKET");
+    return (value != nullptr) ? (uint16_t)strtoul(value, nullptr, 10) : 0;
+}
+
 bool UvcTransportLibusb::begin()
 {
     if (m_ctx != nullptr)

@@ -36,7 +36,7 @@ private:
 struct CameraStatus
 {
     static constexpr std::string_view name = "camera";
-    static constexpr std::string_view help = "camera[/sizes] - parameters offered by usb webcam";
+    static constexpr std::string_view help = "camera[/sizes|/clock] - usb webcam status, the sizes it offers, or the board clock (ms) video frames are timed by";
 
     bool on_header(CommandContext& ctx);
 };

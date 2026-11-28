@@ -8,6 +8,8 @@ config:                      # the Config tab; General and Server are always the
   telegram: off              # on together with pico_telegram in CMakeLists.txt
   calendar: off              # on together with pico_calendar_commands
   openai:   off              # on together with pico_openai
+  motors:                    # pico_motors: pins and roles of the motors, and a drive pad
+    pad: cameraStage         # beside the camera picture
   # add_section:             # your own Config sections, after the ones above
   #   app:
   #     label: My app

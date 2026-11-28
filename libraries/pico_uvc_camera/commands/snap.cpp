@@ -168,6 +168,11 @@ bool CameraStatus::on_header(CommandContext& ctx)
     {
         UvcCamera::get().list_sizes(text.data(), 320);
     }
+    else if (ctx.args == "clock")
+    {
+        // The clock video frame times are in, for the page to line its own up with.
+        snprintf(text.data(), 320, "clock: %u", (unsigned)(uint32_t)(UvcCamera::get().now_us() / 1000));
+    }
     else
     {
         UvcCamera::get().describe(text.data(), 320);

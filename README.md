@@ -1,4 +1,4 @@
-# Pico WebCam
+# Raspberry Pi Pico RC Car with USB WebCam
 
 Proof of concept - webcam connected to a raspberry pi pico streaming to a HTTP client
 More info in 'os' submodule how things work and are hooked.
@@ -16,6 +16,10 @@ Just check out 'os' for the firmware, explains everything or check out other rep
 
 Some pictures below
 
-![Putting it together](docs/pictures/outside.jpg)
+![Putting it together](docs/pictures/1_rccar.jpg)
+
+![Putting it together](docs/pictures/2_rccar.jpg)
+
+![Putting it together](docs/pictures/3_rccar.jpg)
 
 ![Putting it together](docs/pictures/webcam.jpeg)

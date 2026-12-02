@@ -7,3 +7,19 @@
 .camera-info { font-size: 0.85em; opacity: 0.8; word-break: break-word; }
 .camera-tuning { display: inline-block; margin: 0.3em 0; }
 .camera-tuning select { margin-right: 0.5em; }
+.camera-frame { cursor: zoom-in; }
+.camera-frame.camera-full {
+    position: fixed; inset: 0; z-index: 10000; margin: 0; max-width: none; width: 100vw; height: 100vh; height: 100dvh;
+    background: #000; display: flex; align-items: center; justify-content: center; overflow: hidden;
+    cursor: default; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+}
+.camera-frame.camera-full img, .camera-frame.camera-full canvas, .camera-frame.camera-full video {
+    flex: 0 0 auto; margin: 0; border-radius: 0; transition: none; pointer-events: none;
+}
+.camera-frame.camera-full [hidden], .camera-frame.camera-full img:not([src]) { display: none; }
+html.camera-full-page, html.camera-full-page body { overflow: hidden; }
+.camera-frame .camera-battery { display: none !important; }
+.camera-frame.camera-full .camera-battery.battery-on {
+    display: inline-flex !important; position: absolute; top: max(10px, env(safe-area-inset-top)); right: max(12px, env(safe-area-inset-right));
+    z-index: 1; padding: 5px 9px; border-radius: 6px; font-size: 15px; color: #fff; background: rgba(0, 0, 0, 0.45);
+}

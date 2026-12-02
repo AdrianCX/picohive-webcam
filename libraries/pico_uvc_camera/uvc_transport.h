@@ -90,6 +90,12 @@ public:
 
     // Gives the interfaces back (linux reattaches uvcvideo).
     virtual void release() = 0;
+
+    virtual bool park(uint64_t now_us) { (void)now_us; release(); return true; }
+
+    virtual void unpark() {}
+
+    virtual void why_absent(char *out, uint32_t len) const { if (len > 0) out[0] = 0; }
 };
 
 // Provided by the platform backend.

@@ -31,6 +31,7 @@ SOFTWARE.
 #include "session.h"
 
 #include "app_config.h"
+#include "battery_monitor.h"
 #include "command_request_handler.h"
 #include "general_config.h"
 #include "motor_manager.h"
@@ -44,6 +45,13 @@ void on_boot()
     camera.width = CAMERA_WIDTH;
     camera.height = CAMERA_HEIGHT;
     UvcCamera::get().begin(camera);
+
+    BatterySettings battery;
+    battery.pin = 28;
+    battery.ratio = (100.0f + 33.0f) / 33.0f;
+    battery.cells = 2;
+    battery.chem = BatteryChem::LiIon;
+    BatteryMonitor::get().set_defaults(battery);
 }
 
 bool is_access_point()
@@ -75,15 +83,28 @@ bool on_wifi_ready()
     return true;
 }
 
+bool can_restart()
+{
+    return UvcCamera::get().parked();
+}
+
 void on_update(uint64_t now_us)
 {
+    bool restarting = restart_pending();
+    UvcCamera::get().park(restarting);
+    if (restarting)
+    {
+        MotorManager::get().stop();
+    }
     UvcCamera::get().update(now_us);
     MotorManager::get().update(now_us);
+    BatteryMonitor::get().update(now_us);
 }
 
 void on_config_update(const JsonView& config)
 {
     MotorManager::get().load_config(config);
+    BatteryMonitor::get().load_config(config);
 }
 
 void get_app_info(AppConfig *config)
@@ -94,6 +115,7 @@ void get_app_info(AppConfig *config)
     config->on_wifi_ready = on_wifi_ready;
     config->on_update = on_update;
     config->on_config_update = on_config_update;
+    config->can_restart = can_restart;
 
     // ELF path, for crash call stacks.
     config->name = "build/" PICO_BOARD "/picohive_webcam";

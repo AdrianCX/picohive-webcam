@@ -141,6 +141,9 @@ public:
 
     const char *last_error() const { return m_error; }
 
+    void park(bool on);
+    bool parked() const { return !m_started || m_parked; }
+
     // The time update() was last given.
     uint64_t now_us() const { return m_now_us; }
 
@@ -202,6 +205,7 @@ private:
     void fail_request(const char *why);
     void teardown();
     void set_error(const char *why);
+    void set_no_camera_error();
     void enter(Step step);
     bool consumer_active() const;
 
@@ -303,5 +307,7 @@ private:
     bool m_grow_logged = false;        // "can't grow" said once per stream
     uint32_t m_overflow_seen = 0;
 
-    char m_error[64] = {};
+    char m_error[160] = {};
+    bool m_parking = false;
+    bool m_parked = false;
 };

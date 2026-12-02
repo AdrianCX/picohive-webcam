@@ -23,6 +23,7 @@ set(APP_LIBRARIES
   pico_common
   pico_uvc_camera
   pico_motors
+  pico_battery
   # pico_telegram
   # pico_calendar_commands
   )
@@ -55,6 +56,7 @@ pico_commands_add(picohive_webcam
   ${PICO_SIMPLE_CONFIG_COMMANDS}
   ${PICO_UVC_CAMERA_COMMANDS}
   ${PICO_MOTORS_COMMANDS}
+  ${PICO_BATTERY_COMMANDS}
   # ${PICO_TELEGRAM_COMMANDS}
   # ${PICO_CALENDAR_COMMANDS}
   )

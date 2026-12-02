@@ -10,6 +10,7 @@ config:                      # the Config tab; General and Server are always the
   openai:   off              # on together with pico_openai
   motors:                    # pico_motors: pins and roles of the motors, and a drive pad
     pad: cameraStage         # beside the camera picture
+  battery: on
   # add_section:             # your own Config sections, after the ones above
   #   app:
   #     label: My app

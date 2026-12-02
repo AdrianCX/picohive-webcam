@@ -11,6 +11,7 @@ file, You can obtain one at https://mozilla.org/MPL/2.0/.
 #include <cstring>
 #include <string_view>
 
+#include "hardware/clocks.h"
 #include "hardware/irq.h"
 #include "hardware/regs/usb.h"
 #include "hardware/resets.h"
@@ -36,6 +37,45 @@ namespace
     constexpr uint64_t STAGE_TIMEOUT_US = 500000;
     constexpr uint64_t STATS_US = 10000000;
     constexpr uint32_t CHANGES_LOGGED = 10;
+
+    constexpr uint32_t RETRY_WAIT_MS[] = { 1000, 2000, 3000, 5000, 10000, 20000, 30000 };
+    constexpr uint32_t HARD_EVERY = 3;
+    constexpr uint64_t RESET_US = 50000;
+    constexpr uint64_t SETTLE_US = 20000;
+    constexpr uint64_t LONG_RESET_US = 300000;
+    constexpr uint64_t LONG_SETTLE_US = 300000;
+    constexpr uint64_t PARK_RESET_US = 60000;
+
+    constexpr uint32_t SIE_STICKY = USB_SIE_STATUS_DATA_SEQ_ERROR_BITS | USB_SIE_STATUS_ACK_REC_BITS |
+                                    USB_SIE_STATUS_STALL_REC_BITS | USB_SIE_STATUS_NAK_REC_BITS |
+                                    USB_SIE_STATUS_RX_TIMEOUT_BITS | USB_SIE_STATUS_RX_OVERFLOW_BITS |
+                                    USB_SIE_STATUS_BIT_STUFF_ERROR_BITS | USB_SIE_STATUS_CRC_ERROR_BITS |
+                                    USB_SIE_STATUS_ENDPOINT_ERROR_BITS | USB_SIE_STATUS_TRANS_COMPLETE_BITS |
+                                    USB_SIE_STATUS_RX_SHORT_PACKET_BITS;
+
+    void sie_words(uint32_t sie, char *out, uint32_t len)
+    {
+        static const char *const LINE[] = { "SE0", "J", "K", "SE1" };
+        uint32_t speed = (sie & USB_SIE_STATUS_SPEED_BITS) >> USB_SIE_STATUS_SPEED_LSB;
+        int used = snprintf(out, len, "%s %s%s", (speed == 2) ? "full" : (speed == 1) ? "low" : "no-device",
+                            LINE[(sie & USB_SIE_STATUS_LINE_STATE_BITS) >> USB_SIE_STATUS_LINE_STATE_LSB],
+                            (sie & USB_SIE_STATUS_VBUS_DETECTED_BITS) ? " vbus" : "");
+        static const struct { uint32_t bit; const char *name; } BITS[] = {
+            { USB_SIE_STATUS_ACK_REC_BITS, "ack" }, { USB_SIE_STATUS_NAK_REC_BITS, "nak" },
+            { USB_SIE_STATUS_STALL_REC_BITS, "stall" }, { USB_SIE_STATUS_RX_TIMEOUT_BITS, "timeout" },
+            { USB_SIE_STATUS_RX_OVERFLOW_BITS, "overflow" }, { USB_SIE_STATUS_BIT_STUFF_ERROR_BITS, "bitstuff" },
+            { USB_SIE_STATUS_CRC_ERROR_BITS, "crc" }, { USB_SIE_STATUS_DATA_SEQ_ERROR_BITS, "seq" },
+            { USB_SIE_STATUS_ENDPOINT_ERROR_BITS, "ep-error" }, { USB_SIE_STATUS_SUSPENDED_BITS, "suspended" },
+            { USB_SIE_STATUS_VBUS_OVER_CURR_BITS, "overcurrent" },
+        };
+        for (const auto& b : BITS)
+        {
+            if ((sie & b.bit) && (used > 0) && ((uint32_t)used < len))
+            {
+                used += snprintf(out + used, len - used, " %s", b.name);
+            }
+        }
+    }
     constexpr uint32_t RING_BYTES = 16384;
     constexpr uint16_t LOST = 0xffff;
 
@@ -70,6 +110,10 @@ namespace
         volatile uint32_t ring_head;
         volatile uint32_t ring_tail;
         volatile uint32_t ring_peak;
+        volatile uint32_t ev_count;
+        volatile uint32_t ev_ints[8];
+        volatile uint32_t ev_sie[8];
+        volatile uint32_t ev_ctrl[8];
     };
 
     Shared s;
@@ -164,6 +208,18 @@ namespace
         uint32_t status = usb_hw->ints;
         uint32_t handled = 0;
         s.irqs = s.irqs + 1;
+
+        if (!s.iso_on && !s.iso_busy && !(status == USB_INTS_HOST_SOF_BITS))
+        {
+            uint32_t n = s.ev_count;
+            if (n < 8)
+            {
+                s.ev_ints[n] = status;
+                s.ev_sie[n] = usb_hw->sie_status;
+                s.ev_ctrl[n] = usb_hw->sie_ctrl;
+            }
+            s.ev_count = n + 1;
+        }
 
         if (status & USB_INTS_HOST_CONN_DIS_BITS)
         {
@@ -307,6 +363,9 @@ namespace
         void stop_iso() override;
         bool iso_running() const override { return s.iso_on || s.iso_busy; }
         void release() override { stop_iso(); }
+        bool park(uint64_t now_us) override;
+        void unpark() override;
+        void why_absent(char *out, uint32_t len) const override;
 
         void debug(std::string_view args, char *out, uint32_t len);
 
@@ -314,12 +373,15 @@ namespace
         enum class Bus : uint8_t
         {
             Off, WaitConnect, Debounce, ResetBus, Settle, GetDevice8, SetAddress, AddressWait,
-            GetDevice18, GetConfig9, GetConfig, SetConfig, Ready, Failed,
+            GetDevice18, GetConfig9, GetConfig, SetConfig, Ready, Failed, Parking, Parked,
         };
 
         enum class Stage : uint8_t { Idle, Setup, Data, Status, Done, Failed };
 
         void start_host();
+        void init_controller();
+        void hard_recover(const char *why);
+        void retry_or_wait();
         void enter(Bus bus);
         void bus_step();
         void drain();
@@ -343,8 +405,14 @@ namespace
         uint8_t m_speed = 0;
         uint8_t m_ep0_mps = 8;
         uint8_t m_address = 0;
-        uint8_t m_enum_failures = 0;
+        uint32_t m_enum_failures = 0;
         uint32_t m_ignored_changes = 0;
+        uint32_t m_attempts = 0;
+        uint32_t m_enumerated = 0;
+        uint32_t m_hard_resets = 0;
+        bool m_long_reset = false;
+        char m_last_fail[96] = {};
+        uint64_t m_last_fail_us = 0;
 
         Stage m_stage = Stage::Idle;
         UsbSetup m_setup = {};
@@ -384,7 +452,7 @@ const char *UvcTransportRp2350::bus_name(Bus bus)
 {
     static const char *const NAMES[] = {
         "off", "wait-connect", "debounce", "reset-bus", "settle", "get-device-8", "set-address", "address-wait",
-        "get-device-18", "get-config-9", "get-config", "set-config", "ready", "failed",
+        "get-device-18", "get-config-9", "get-config", "set-config", "ready", "failed", "parking", "parked",
     };
     return NAMES[(int)bus];
 }
@@ -406,6 +474,20 @@ void UvcTransportRp2350::start_host()
     }
     m_started = true;
 
+    init_controller();
+
+    irq_add_shared_handler(USBCTRL_IRQ, usb_irq, PICO_SHARED_IRQ_HANDLER_DEFAULT_ORDER_PRIORITY);
+    irq_set_enabled(USBCTRL_IRQ, true);
+
+    trace("UvcTransportRp2350::start_host: main_ctrl=0x%08x sie_status=0x%08x, clk_usb %u kHz (pll_usb %u kHz, clk_sys %u kHz), restart reason %d, waiting for device",
+          (unsigned)usb_hw->main_ctrl, (unsigned)usb_hw->sie_status,
+          (unsigned)frequency_count_khz(CLOCKS_FC0_SRC_VALUE_CLK_USB), (unsigned)frequency_count_khz(CLOCKS_FC0_SRC_VALUE_PLL_USB_CLKSRC_PRIMARY),
+          (unsigned)frequency_count_khz(CLOCKS_FC0_SRC_VALUE_CLK_SYS), (int)get_last_restart_reason());
+    enter(Bus::WaitConnect);
+}
+
+void UvcTransportRp2350::init_controller()
+{
     memset((void *)&s, 0, sizeof(s));
     reset_block(RESETS_RESET_USBCTRL_BITS);
     unreset_block_wait(RESETS_RESET_USBCTRL_BITS);
@@ -418,12 +500,105 @@ void UvcTransportRp2350::start_host()
     usb_hw->inte = USB_INTE_BUFF_STATUS_BITS | USB_INTE_HOST_CONN_DIS_BITS | USB_INTE_STALL_BITS |
                    USB_INTE_TRANS_COMPLETE_BITS | USB_INTE_ERROR_RX_TIMEOUT_BITS | USB_INTE_ERROR_DATA_SEQ_BITS |
                    USB_INTE_ERROR_CRC_BITS | USB_INTE_ERROR_BIT_STUFF_BITS | USB_INTE_ERROR_RX_OVERFLOW_BITS;
+    m_stage = Stage::Idle;
+    m_address = 0;
+    m_sink = nullptr;
+}
 
-    irq_add_shared_handler(USBCTRL_IRQ, usb_irq, PICO_SHARED_IRQ_HANDLER_DEFAULT_ORDER_PRIORITY);
+void UvcTransportRp2350::hard_recover(const char *why)
+{
+    ++m_hard_resets;
+    trace("UvcTransportRp2350::hard_recover: %s: controller re-init, long bus reset next (hard recovery %u)",
+          why, (unsigned)m_hard_resets);
+
+    irq_set_enabled(USBCTRL_IRQ, false);
+    init_controller();
+    irq_clear(USBCTRL_IRQ);
     irq_set_enabled(USBCTRL_IRQ, true);
 
-    trace("UvcTransportRp2350::start_host: main_ctrl=0x%08x sie_status=0x%08x, waiting for device", (unsigned)usb_hw->main_ctrl, (unsigned)usb_hw->sie_status);
-    enter(Bus::WaitConnect);
+    m_long_reset = true;
+    enter(Bus::Debounce);
+}
+
+void UvcTransportRp2350::retry_or_wait()
+{
+    uint8_t speed = (usb_hw->sie_status & USB_SIE_STATUS_SPEED_BITS) >> USB_SIE_STATUS_SPEED_LSB;
+    if ((m_enum_failures % HARD_EVERY) == 0)
+    {
+        hard_recover("enumeration keeps failing");
+        return;
+    }
+    if (speed == 0)
+    {
+        trace("UvcTransportRp2350::bus_step: device gone after %u failures, waiting for it", (unsigned)m_enum_failures);
+        enter(Bus::WaitConnect);
+        return;
+    }
+    trace("UvcTransportRp2350::bus_step: trying enumeration again (%u failures)", (unsigned)m_enum_failures);
+    enter(Bus::Debounce);
+}
+
+bool UvcTransportRp2350::park(uint64_t now_us)
+{
+    m_now = now_us;
+    if (!m_started || (m_bus == Bus::Parked))
+    {
+        return true;
+    }
+    if (m_bus != Bus::Parking)
+    {
+        trace("UvcTransportRp2350::park: board restarting, resetting the camera (bus %s) so it starts clean", bus_name(m_bus));
+        stop_iso();
+        if (ctl_busy())
+        {
+            hw_set_bits(&usb_hw->sie_ctrl, USB_SIE_CTRL_STOP_TRANS_BITS);
+        }
+        m_stage = Stage::Idle;
+        enter(Bus::Parking);
+        hw_set_bits(&usb_hw->sie_ctrl, USB_SIE_CTRL_RESET_BUS_BITS);
+    }
+    return false;
+}
+
+void UvcTransportRp2350::unpark()
+{
+    if ((m_bus != Bus::Parking) && (m_bus != Bus::Parked))
+    {
+        return;
+    }
+    usb_hw->sie_ctrl = SIE_BASE;
+    m_enum_failures = 0;
+    enter(Bus::Debounce);
+}
+
+void UvcTransportRp2350::why_absent(char *out, uint32_t len) const
+{
+    if (len == 0)
+    {
+        return;
+    }
+    out[0] = 0;
+    if (!m_started)
+    {
+        snprintf(out, len, m_autostart ? "usb host starts %u s after boot" : "usb host off after a crash restart (usb/start)",
+                 (unsigned)(AUTOSTART_US / 1000000));
+        return;
+    }
+    if (m_bus == Bus::WaitConnect)
+    {
+        snprintf(out, len, "nothing on the usb port%s%s", m_last_fail[0] ? "; last failure: " : "", m_last_fail);
+        return;
+    }
+    if (m_enum_failures > 0)
+    {
+        snprintf(out, len, "camera not answering, %u failed tries, %u hard recoveries, now %s; last: %s",
+                 (unsigned)m_enum_failures, (unsigned)m_hard_resets, bus_name(m_bus), m_last_fail);
+        return;
+    }
+    if (m_bus != Bus::Ready)
+    {
+        snprintf(out, len, "usb %s", bus_name(m_bus));
+    }
 }
 
 void UvcTransportRp2350::enter(Bus bus)
@@ -458,7 +633,8 @@ void UvcTransportRp2350::poll(uint64_t now_us)
         s.conn_changed = false;
         uint8_t speed = (usb_hw->sie_status & USB_SIE_STATUS_SPEED_BITS) >> USB_SIE_STATUS_SPEED_LSB;
 
-        if ((m_bus == Bus::ResetBus) || (m_bus == Bus::Settle) || (m_bus == Bus::Debounce))
+        if ((m_bus == Bus::ResetBus) || (m_bus == Bus::Settle) || (m_bus == Bus::Debounce) ||
+            (m_bus == Bus::Parking) || (m_bus == Bus::Parked))
         {
             ++m_ignored_changes;
         }
@@ -484,11 +660,11 @@ void UvcTransportRp2350::poll(uint64_t now_us)
             m_speed = speed;
             if (speed == 0)
             {
+                m_enum_failures = 0;
                 enter(Bus::WaitConnect);
             }
             else
             {
-                m_enum_failures = 0;
                 enter(Bus::Debounce);
             }
         }
@@ -531,6 +707,8 @@ void UvcTransportRp2350::bus_step()
             if (in_state > 100000)
             {
                 m_ignored_changes = 0;
+                ++m_attempts;
+                usb_hw->sie_status = SIE_STICKY;
                 enter(Bus::ResetBus);
                 hw_set_bits(&usb_hw->sie_ctrl, USB_SIE_CTRL_RESET_BUS_BITS);
             }
@@ -538,18 +716,27 @@ void UvcTransportRp2350::bus_step()
         }
         case Bus::ResetBus:
         {
-            if (in_state > 50000)
+            if (m_long_reset && (in_state < LONG_RESET_US) && !(usb_hw->sie_ctrl & USB_SIE_CTRL_RESET_BUS_BITS))
             {
-                trace("UvcTransportRp2350::bus_step: bus reset done, sie_ctrl=0x%08x sie_status=0x%08x, %u connection changes during it", (unsigned)usb_hw->sie_ctrl, (unsigned)usb_hw->sie_status, (unsigned)m_ignored_changes);
+                hw_set_bits(&usb_hw->sie_ctrl, USB_SIE_CTRL_RESET_BUS_BITS);
+            }
+            if (in_state > (m_long_reset ? LONG_RESET_US : RESET_US))
+            {
+                char words[96];
+                sie_words(usb_hw->sie_status, words, sizeof(words));
+                trace("UvcTransportRp2350::bus_step: %sbus reset done (try %u), sie_ctrl=0x%08x sie_status=0x%08x (%s), %u connection changes during it",
+                      m_long_reset ? "long " : "", (unsigned)m_attempts, (unsigned)usb_hw->sie_ctrl, (unsigned)usb_hw->sie_status, words, (unsigned)m_ignored_changes);
                 usb_hw->sie_ctrl = SIE_BASE;
+                usb_hw->sie_status = SIE_STICKY;
                 enter(Bus::Settle);
             }
             break;
         }
         case Bus::Settle:
         {
-            if (in_state > 20000)
+            if (in_state > (m_long_reset ? LONG_SETTLE_US : SETTLE_US))
             {
+                m_long_reset = false;
                 s.conn_changed = false;
                 uint8_t speed = (usb_hw->sie_status & USB_SIE_STATUS_SPEED_BITS) >> USB_SIE_STATUS_SPEED_LSB;
                 if (speed == 0)
@@ -643,25 +830,42 @@ void UvcTransportRp2350::bus_step()
             if (m_stage == Stage::Done)
             {
                 m_stage = Stage::Idle;
+                ++m_enumerated;
+                if (m_enum_failures > 0)
+                {
+                    trace("UvcTransportRp2350::bus_step: camera back after %u failed tries and %u hard recoveries", (unsigned)m_enum_failures, (unsigned)m_hard_resets);
+                }
+                m_enum_failures = 0;
                 enter(Bus::Ready);
             }
             break;
         }
         case Bus::Failed:
         {
-            if (in_state > 5000000)
+            uint32_t step = (m_enum_failures == 0) ? 0 : (m_enum_failures - 1);
+            uint32_t last = sizeof(RETRY_WAIT_MS) / sizeof(RETRY_WAIT_MS[0]) - 1;
+            uint64_t wait_us = (uint64_t)RETRY_WAIT_MS[(step < last) ? step : last] * 1000;
+            if (in_state > wait_us)
             {
-                uint8_t speed = (usb_hw->sie_status & USB_SIE_STATUS_SPEED_BITS) >> USB_SIE_STATUS_SPEED_LSB;
-                if ((speed != 0) && (m_enum_failures < 5))
-                {
-                    trace("UvcTransportRp2350::bus_step: trying enumeration again (%u failures)", m_enum_failures);
-                    enter(Bus::Debounce);
-                }
-                else
-                {
-                    m_bus_us = m_now;
-                }
+                retry_or_wait();
             }
+            break;
+        }
+        case Bus::Parking:
+        {
+            if (!(usb_hw->sie_ctrl & USB_SIE_CTRL_RESET_BUS_BITS) && (in_state < PARK_RESET_US))
+            {
+                hw_set_bits(&usb_hw->sie_ctrl, USB_SIE_CTRL_RESET_BUS_BITS);
+            }
+            if (in_state > PARK_RESET_US)
+            {
+                usb_hw->sie_ctrl = SIE_BASE & ~(USB_SIE_CTRL_SOF_EN_BITS | USB_SIE_CTRL_KEEP_ALIVE_EN_BITS);
+                enter(Bus::Parked);
+            }
+            break;
+        }
+        case Bus::Parked:
+        {
             break;
         }
         default:
@@ -674,6 +878,7 @@ void UvcTransportRp2350::bus_step()
     if ((m_stage == Stage::Failed) && (m_bus > Bus::Settle) && (m_bus < Bus::Ready))
     {
         ++m_enum_failures;
+        m_last_fail_us = m_now;
         m_stage = Stage::Idle;
         enter(Bus::Failed);
     }
@@ -684,6 +889,8 @@ void UvcTransportRp2350::ctl_begin(const UsbSetup& setup, uint8_t *data)
     m_setup = setup;
     m_data = data;
     m_done = 0;
+    usb_hw->sie_status = SIE_STICKY;
+    s.ev_count = 0;
     s.setup_done = false;
     s.buf_done = false;
     s.stalled = false;
@@ -743,10 +950,26 @@ void UvcTransportRp2350::ctl_status()
 
 void UvcTransportRp2350::ctl_fail(const char *why)
 {
-    trace("usbh: control %02x %02x %04x %04x len %u failed in %s: %s (sie_status=0x%08x, %u bytes in)",
+    uint32_t sie = s.error_status ? s.error_status : usb_hw->sie_status;
+    char words[96];
+    sie_words(sie, words, sizeof(words));
+    const char *stage = (m_stage == Stage::Setup) ? "setup" : (m_stage == Stage::Data) ? "data" : "status";
+
+    trace("usbh: control %02x %02x %04x %04x len %u failed in %s: %s (sie_status=0x%08x: %s, %u bytes in, bus %s)",
           m_setup.bmRequestType, m_setup.bRequest, m_setup.wValue, m_setup.wIndex, m_setup.wLength,
-          (m_stage == Stage::Setup) ? "setup" : (m_stage == Stage::Data) ? "data" : "status",
-          why, (unsigned)(s.error_status ? s.error_status : usb_hw->sie_status), m_done);
+          stage, why, (unsigned)sie, words, m_done, bus_name(m_bus));
+    snprintf(m_last_fail, sizeof(m_last_fail), "%s: %s in %s (%s)", bus_name(m_bus), why, stage, words);
+
+    char events[200];
+    int used = 0;
+    uint32_t count = s.ev_count;
+    for (uint32_t i = 0; (i < count) && (i < 8) && (used >= 0) && ((uint32_t)used < sizeof(events)); ++i)
+    {
+        used += snprintf(events + used, sizeof(events) - used, " [ints %05x sie %08x ctrl %08x]",
+                         (unsigned)s.ev_ints[i], (unsigned)s.ev_sie[i], (unsigned)s.ev_ctrl[i]);
+    }
+    trace("usbh: %u irqs during it:%s%s, setup_done %d buf_done %d", (unsigned)count, (count > 0) ? events : " none",
+          (count > 8) ? " ..." : "", (int)s.setup_done, (int)s.buf_done);
 
     hw_set_bits(&usb_hw->sie_ctrl, USB_SIE_CTRL_STOP_TRANS_BITS);
     s.error_status = 0;
@@ -755,6 +978,16 @@ void UvcTransportRp2350::ctl_fail(const char *why)
 
 void UvcTransportRp2350::ctl_step()
 {
+    if ((m_stage == Stage::Setup) && s.setup_done && (s.timed_out || s.error))
+    {
+        char words[96];
+        sie_words(s.error_status, words, sizeof(words));
+        trace("usbh: SETUP %02x %02x acked but flagged (%s, %u irqs), going on", m_setup.bmRequestType, m_setup.bRequest, words, (unsigned)s.ev_count);
+        s.timed_out = false;
+        s.error = false;
+        s.error_status = 0;
+    }
+
     if (s.stalled)
     {
         ctl_fail("stall");
@@ -989,11 +1222,36 @@ void UvcTransportRp2350::debug(std::string_view args, char *out, uint32_t len)
             enter(Bus::Debounce);
         }
     }
+    else if (args == "hard")
+    {
+        if (m_started)
+        {
+            stop_iso();
+            hard_recover("asked for (usb/hard)");
+        }
+    }
     else if (!args.empty())
     {
-        snprintf(out, len, "usb[/start|/reset]");
+        snprintf(out, len, "usb[/start|/reset|/hard]");
         return;
     }
+
+    char words[96];
+    sie_words(m_started ? usb_hw->sie_status : 0u, words, sizeof(words));
+    char ago[24] = "";
+    if (m_last_fail[0])
+    {
+        snprintf(ago, sizeof(ago), " (%u s ago)", (unsigned)((m_now - m_last_fail_us) / 1000000));
+    }
+    int head = snprintf(out, len, "enumerations %u ok of %u, failing %u in a row, hard recoveries %u, line %s%s%s%s; ",
+                        (unsigned)m_enumerated, (unsigned)m_attempts, (unsigned)m_enum_failures, (unsigned)m_hard_resets,
+                        words, m_last_fail[0] ? ", last failure " : "", m_last_fail, ago);
+    if ((head < 0) || ((uint32_t)head >= len))
+    {
+        return;
+    }
+    out += head;
+    len -= head;
 
     snprintf(out, len,
              "host %s, bus %s, speed %u, device %02x%02x:%02x%02x, config %u B, iso %s, packets %u (%u KB, max %u), "

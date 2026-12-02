@@ -34,6 +34,10 @@ cam.liveStop:
   cartoon: Stop looking
   clean: Stop live
   xeno: Close the eye
+cam.liveStopped:
+  cartoon: Stopped looking.
+  clean: Live stopped.
+  xeno: The eye is closed.
 cam.liveOn:
   cartoon: "Watching:"
   clean: "Live:"

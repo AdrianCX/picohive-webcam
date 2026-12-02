@@ -97,6 +97,44 @@ void UvcCamera::set_error(const char *why)
     snprintf(m_error, sizeof(m_error), "%s", why);
 }
 
+void UvcCamera::park(bool on)
+{
+    if (on)
+    {
+        m_parking = true;
+        return;
+    }
+    if (!m_parking)
+    {
+        return;
+    }
+    trace("UvcCamera: no restart after all, finding the camera again");
+    m_parking = false;
+    m_parked = false;
+    m_transport->unpark();
+}
+
+void UvcCamera::set_no_camera_error()
+{
+    if (!m_started)
+    {
+        set_error("camera not started");
+        return;
+    }
+    if (m_parking)
+    {
+        set_error("board restarting");
+        return;
+    }
+    if (m_step == Step::Error)
+    {
+        return;
+    }
+    char why[128];
+    m_transport->why_absent(why, sizeof(why));
+    snprintf(m_error, sizeof(m_error), "no camera%s%s", why[0] ? ": " : "", why);
+}
+
 bool UvcCamera::consumer_active() const
 {
     return (m_video_owner != 0) || (m_capture == Capture::Pending) || (m_capture == Capture::Ready);
@@ -106,7 +144,7 @@ bool UvcCamera::request_frame(uint16_t width, uint16_t height)
 {
     if (!m_started || (m_step == Step::NoCamera) || (m_step == Step::Error))
     {
-        set_error(m_started ? "no camera" : "camera not started");
+        set_no_camera_error();
         return false;
     }
 
@@ -207,7 +245,7 @@ uint32_t UvcCamera::start_video(UvcCodec codec, uint16_t width, uint16_t height,
 {
     if (!m_started || (m_step == Step::NoCamera) || (m_step == Step::Error))
     {
-        set_error(m_started ? "no camera" : "camera not started");
+        set_no_camera_error();
         return 0;
     }
 
@@ -1028,6 +1066,29 @@ void UvcCamera::update(uint64_t now_us)
 
     m_assembler.set_now_ms((uint32_t)(now_us / 1000));
     m_transport->poll(now_us);
+
+    if (m_parking)
+    {
+        if (m_step != Step::NoCamera)
+        {
+            trace("UvcCamera: board restarting, stopping the camera (%s)", (m_video_owner != 0) ? "video was on" : "idle");
+            if (m_capture == Capture::Pending)
+            {
+                fail_request("board restarting");
+            }
+            m_video_owner = 0;
+            m_queue.clear();
+            teardown();
+            enter(Step::NoCamera);
+        }
+        if (!m_parked && m_transport->park(now_us))
+        {
+            trace("UvcCamera: camera parked, ready for the restart");
+            m_parked = true;
+        }
+        return;
+    }
+
     log_window();
 
     if (!m_transport->device_present())
@@ -1480,11 +1541,26 @@ void UvcCamera::describe(char *out, uint32_t len) const
     static const char *const NAMES[] = { "no camera", "idle", "starting", "warm", "capturing", "frame ready", "video", "error" };
     const UvcStreamStats& s = m_assembler.stats();
 
+    char why[128] = "";
+    const char *detail = m_error;
+    if (state() == State::NoCamera)
+    {
+        if (m_parking)
+        {
+            snprintf(why, sizeof(why), "board restarting");
+        }
+        else if (m_started)
+        {
+            m_transport->why_absent(why, sizeof(why));
+        }
+        detail = why;
+    }
+
     snprintf(out, len,
              "%s%s%s, %s %ux%u, alt %u (%u B), buffer %u B, captures %u, failures %u, cold start %u ms, last capture %u ms, "
              "video frames %u (skipped %u), key frames %u (asked %u, restarts %u%s), "
              "frames %u, largest %u B, dropped %u/%u/%u/%u, packets %u (%u bad)",
-             NAMES[(int)state()], m_error[0] ? ": " : "", m_error,
+             NAMES[(int)state()], detail[0] ? ": " : "", detail,
              m_frame_info ? uvc_codec_name(m_frame_info->codec) : "-",
              m_frame_info ? m_frame_info->width : 0, m_frame_info ? m_frame_info->height : 0,
              m_alt ? m_alt->alt : 0, m_alt ? m_alt->packet_bytes : 0, (unsigned)m_buffer_bytes,

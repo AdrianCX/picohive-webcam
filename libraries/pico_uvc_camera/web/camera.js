@@ -13,7 +13,7 @@ var cameraSizes = { mjpeg: [], h264: [] };
 
 var CAMERA_LIVE_STALL_MS = 8000;      // no frame this long: ask again
 var CAMERA_CLOCK_EVERY = 5;            // ticks (s) between board clock checks while live
-var cameraLive = { on: false, codec: "", ws: null, ticker: null, since: 0, frames: 0, bytes: 0, keys: 0, last: "",
+var cameraLive = { on: false, started: false, codec: "", ws: null, ticker: null, since: 0, frames: 0, bytes: 0, keys: 0, last: "",
                    lastFrameAt: 0, sentAt: 0, chain: Promise.resolve(), decoder: null, avc: "", needKey: true,
                    width: 0, height: 0, said: {}, ticks: 0,
                    // Board clock - page clock (ms), from the camera/clock answer with the shortest round trip.
@@ -218,6 +218,8 @@ function cameraLiveToggle() {
 
 // Asks for video as the selects say; a running one on this socket is replaced.
 function cameraLiveSend() {
+    cameraLive.started = false;
+    cameraDecoderClose();
     cameraLive.codec = cameraLiveCodec();
     cameraLive.frames = 0;
     cameraLive.bytes = 0;
@@ -246,8 +248,28 @@ function cameraLiveStop() {
         handler.send(new Blob(["/rc/video/stop"]), T("lbl.video"), true, false);
     }
     cameraLive.ws = null;
+    cameraLive.started = false;
     cameraDecoderClose();
+    cameraFeedCut();
     cameraLiveLabel("cam.live");
+}
+
+function cameraFeedCut() {
+    var canvas = document.getElementById("cameraCanvas");
+    var image = document.getElementById("cameraImage");
+    var video = document.getElementById("cameraVideo");
+    if (canvas) {
+        try { canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height); } catch (e) {}
+    }
+    if (video) {
+        try { video.pause(); video.removeAttribute("src"); video.load(); } catch (e) {}
+    }
+    if (image) image.removeAttribute("src");
+    if (cameraUrl) { URL.revokeObjectURL(cameraUrl); cameraUrl = null; }
+    cameraShow("");
+    cameraDecoding.clear();
+    var info = document.getElementById("cameraInfo");
+    if (info) info.textContent = T("cam.liveStopped");
 }
 
 // data-t too, so a skin change keeps the right label.
@@ -324,6 +346,7 @@ onStreamedBlob("/rc/video", function (data) {
 function cameraLiveMessage(text) {
     if (!cameraLive.on) return;
     if (text.indexOf("started:") === 0) {
+        cameraLive.started = true;
         var m = /(\d+)x(\d+)/.exec(text);
         if (m) { cameraLive.width = +m[1]; cameraLive.height = +m[2]; }
         cameraLive.last = "";
@@ -334,7 +357,7 @@ function cameraLiveMessage(text) {
         return;
     }
     if (text.indexOf("stopped:") === 0) {
-        // Another viewer took it: say so and stop; our own video/stop is not answered while on.
+        if (!cameraLive.started || /asked to/.test(text)) return;
         hudToast("info", text);
         cameraLiveStop();
         return;
@@ -389,6 +412,7 @@ async function cameraLiveFrame(blob) {
     if (head.getUint8(0) !== 0x56) return;
     var headerBytes = (head.getUint8(1) >= 16) ? head.getUint8(1) : 16;
     var codec = head.getUint8(2);
+    if (codec !== ((cameraLive.codec === "h264") ? 2 : 1)) return;
     var key = (head.getUint8(3) & 1) !== 0;
     cameraLive.width = head.getUint16(4, true);
     cameraLive.height = head.getUint16(6, true);
@@ -562,6 +586,19 @@ function cameraApplyRotation() {
         view.style.maxWidth = "";
         view.style.marginTop = "";
         view.style.marginBottom = "";
+        view.style.width = "";
+        view.style.height = "";
+        if (cameraFull.on) {
+            if (!w || !h || view.hidden) return;
+            var frame = view.parentNode;
+            var turned = (cameraRotation % 180 !== 0);
+            var scale = turned ? Math.min(frame.clientWidth / h, frame.clientHeight / w)
+                               : Math.min(frame.clientWidth / w, frame.clientHeight / h);
+            view.style.maxWidth = "none";
+            view.style.width = (w * scale) + "px";
+            view.style.height = (h * scale) + "px";
+            return;
+        }
         if (cameraRotation % 180 === 0 || !w || !h || view.hidden) return;
         var room = view.parentNode.clientWidth;
         view.style.maxWidth = Math.min(room, room * w / h) + "px";
@@ -575,3 +612,88 @@ document.addEventListener("load", function (event) {
     if (event.target && event.target.id === "cameraImage") cameraApplyRotation();
 }, true);
 window.addEventListener("resize", cameraApplyRotation);
+
+var cameraFull = { on: false, native: false, history: false, dropPop: false, stopDrive: null };
+
+function cameraFullEnter() {
+    var frame = document.querySelector(".camera-frame");
+    if (!frame || cameraFull.on) return;
+
+    cameraFull.on = true;
+    frame.classList.add("camera-full");
+    document.documentElement.classList.add("camera-full-page");
+
+    try { history.pushState({ cameraFull: true }, ""); cameraFull.history = true; } catch (e) {}
+
+    var ask = frame.requestFullscreen || frame.webkitRequestFullscreen;
+    if (ask) {
+        try {
+            var asked = ask.call(frame, { navigationUI: "hide" });
+            cameraFull.native = true;
+            if (asked && asked.catch) asked.catch(function () { cameraFull.native = false; });
+        } catch (e) { cameraFull.native = false; }
+    }
+
+    cameraApplyRotation();
+}
+
+function cameraFullLeave(how) {
+    if (!cameraFull.on) return;
+    var frame = document.querySelector(".camera-frame");
+
+    cameraFull.on = false;
+    if (cameraFull.stopDrive) cameraFull.stopDrive();
+    frame.classList.remove("camera-full");
+    document.documentElement.classList.remove("camera-full-page");
+
+    var shown = document.fullscreenElement || document.webkitFullscreenElement;
+    if (how !== "screen" && shown) {
+        var leave = document.exitFullscreen || document.webkitExitFullscreen;
+        try { var left = leave.call(document); if (left && left.catch) left.catch(function () {}); } catch (e) {}
+    }
+    cameraFull.native = false;
+
+    if (how !== "back" && cameraFull.history && history.state && history.state.cameraFull) {
+        cameraFull.dropPop = true;
+        history.back();
+    }
+    cameraFull.history = false;
+
+    cameraApplyRotation();
+}
+
+function cameraFullChanged() {
+    var shown = document.fullscreenElement || document.webkitFullscreenElement;
+    if (!shown && cameraFull.on && cameraFull.native) cameraFullLeave("screen");
+    else cameraApplyRotation();
+}
+
+document.addEventListener("fullscreenchange", cameraFullChanged);
+document.addEventListener("webkitfullscreenchange", cameraFullChanged);
+
+window.addEventListener("popstate", function () {
+    if (cameraFull.dropPop) { cameraFull.dropPop = false; return; }
+    if (cameraFull.on) cameraFullLeave("back");
+});
+
+document.addEventListener("keydown", function (event) {
+    if (event.key === "Escape" && cameraFull.on) { cameraFullLeave(); event.preventDefault(); }
+});
+
+document.addEventListener("DOMContentLoaded", function () {
+    var frame = document.querySelector(".camera-frame");
+    if (!frame) return;
+
+    frame.addEventListener("click", function () {
+        if (cameraFull.on) return;
+        var shown = ["cameraImage", "cameraCanvas", "cameraVideo"].some(function (id) {
+            var view = document.getElementById(id);
+            return view && !view.hidden && (id !== "cameraImage" || view.getAttribute("src"));
+        });
+        if (shown) cameraFullEnter();
+    });
+
+    if (typeof drivepadSurface === "function") {
+        cameraFull.stopDrive = drivepadSurface(frame, function () { return cameraFull.on; });
+    }
+});

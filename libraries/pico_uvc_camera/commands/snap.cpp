@@ -158,7 +158,7 @@ void Snap::on_abort(CommandContext&, const char *reason)
 
 bool CameraStatus::on_header(CommandContext& ctx)
 {
-    ReplyBuffer text(ctx, 320);
+    ReplyBuffer text(ctx, 600);
     if (!text)
     {
         return false;
@@ -175,7 +175,7 @@ bool CameraStatus::on_header(CommandContext& ctx)
     }
     else
     {
-        UvcCamera::get().describe(text.data(), 320);
+        UvcCamera::get().describe(text.data(), 600);
     }
     text.set_size(strlen(text.data()));
     return ctx.reply(text);
@@ -183,13 +183,13 @@ bool CameraStatus::on_header(CommandContext& ctx)
 
 bool UsbStatus::on_header(CommandContext& ctx)
 {
-    ReplyBuffer text(ctx, 400);
+    ReplyBuffer text(ctx, 800);
     if (!text)
     {
         return false;
     }
 
-    uvc_transport_debug(ctx.args, text.data(), 400);
+    uvc_transport_debug(ctx.args, text.data(), 800);
     text.set_size(strlen(text.data()));
     return ctx.reply(text);
 }
